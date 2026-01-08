@@ -163,6 +163,7 @@ function diff($old, $new)
     text-rendering: optimizeLegibility;
 
     background-color: #fff;
+    --header-height: 24px;
     --elevated: #fff;
     --link: #0066cc;
     --text: #161616;
@@ -194,7 +195,7 @@ function diff($old, $new)
 
   article {
     outline: none;
-    padding: 54px max(18px, calc(50vw - 400px)) 18px;
+    padding: calc(var(--header-height) + 18px) max(18px, calc(50vw - 400px)) 18px;
     width: 100%;
     min-height: 100dvh;
     tab-size: 4;
@@ -275,7 +276,7 @@ function diff($old, $new)
 
   nav {
     display: flex;
-    height: 24px;
+    height: var(--header-height);
     font-size: 16px;
     gap: 12px;
     align-items: center;
@@ -321,8 +322,12 @@ function diff($old, $new)
     }
   }
 
+  [id] {
+    scroll-margin-top: calc(var(--header-height) + 18px);
+  }
+
   .history {
-    padding-top: 54px;
+    padding-top: calc(var(--header-height) + 18px);
 
     .item {
       margin-bottom: 18px;
@@ -333,6 +338,9 @@ function diff($old, $new)
       margin-block: 4px 10px;
       padding: 4px 0;
       border-bottom: 1px solid #ccc;
+      display: flex;
+      align-items: center;
+      gap: 10px;
     }
 
     .version-header a {
@@ -357,9 +365,16 @@ function diff($old, $new)
       <button type="submit">Save</button>
     </form>
     <?php if ($at): ?>
-      <a href="<?= htmlspecialchars($path) ?>">Go to latest</a>
-      <span>·</span>
-      <span>Version at <?= htmlspecialchars($at) ?></span>
+      <?php if ($at !== $latest): ?>
+        <form method="post" action="<?= htmlspecialchars($path) ?>" style="display: inline">
+          <input type="hidden" name="content" value="<?= htmlspecialchars($content) ?>">
+          <button type="submit">Restore</button>
+        </form>
+        <span>·</span>
+        <a href="<?= htmlspecialchars($path) ?>">Go to latest</a>
+        <span>·</span>
+      <?php endif; ?>
+      <a href="?history#<?= urlencode($at) ?>">Version at <?= htmlspecialchars($at) ?></a>
     <?php else: ?>
       <?php if ($latest): ?>
         <a href="?history">Edited at <?= $latest ?></a>
@@ -378,7 +393,7 @@ function diff($old, $new)
       $d = diff($prevContent, $v['content']);
       $lines = explode("\n", $d);
       ?>
-      <div class="item">
+      <div class="item" id="<?= urlencode($v['datetime']) ?>">
         <div class="version-header">
           <a href="?at=<?= urlencode($v['datetime']) ?>"><?= htmlspecialchars($v['datetime']) ?></a>
         </div>
