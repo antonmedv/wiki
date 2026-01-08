@@ -1,6 +1,6 @@
 <?php
 const TITLE = 'Wiki';
-const DB_PATH = __DIR__ . '/wiki.db';
+const DB_PATH = __DIR__ . '/db/wiki.db';
 
 $schema = <<<SQL
 PRAGMA journal_mode = WAL;
@@ -163,7 +163,7 @@ function diff($old, $new)
     text-rendering: optimizeLegibility;
 
     background-color: #fff;
-    --header-height: 24px;
+    --header-height: 42px;
     --elevated: #fff;
     --link: #0066cc;
     --text: #161616;
@@ -190,7 +190,7 @@ function diff($old, $new)
   }
 
   section {
-    padding: 8px max(18px, calc(50vw - 400px));
+    padding-inline: max(18px, calc(50vw - 400px));
   }
 
   article {
@@ -271,12 +271,15 @@ function diff($old, $new)
   .header {
     background: var(--elevated);
     position: fixed;
+    display: flex;
+    align-items: center;
+    height: var(--header-height);
     width: 100%;
   }
 
   nav {
+    flex: 1;
     display: flex;
-    height: var(--header-height);
     font-size: 16px;
     gap: 12px;
     align-items: center;
@@ -303,7 +306,7 @@ function diff($old, $new)
     }
 
     a {
-      display: block;
+      display: flex;
       color: var(--text);
       text-decoration: none;
       transition: opacity 0.2s;
@@ -380,6 +383,11 @@ function diff($old, $new)
         <a href="?history">Edited at <?= $latest ?></a>
       <?php endif; ?>
     <?php endif; ?>
+    <a href="https://github.com/antonmedv/wiki">
+      <svg aria-hidden="true" focusable="false" width="24" height="24">
+        <use xlink:href="#icon-github"></use>
+      </svg>
+    </a>
   </nav>
 </section>
 <?php if ($history): ?>
