@@ -181,15 +181,33 @@ if ($page) {
     button {
       border: none;
       background-color: var(--outline);
+      color: #fff;
       cursor: pointer;
-      font-size: 18px;
-      padding: 8px;
+      font-size: 14px;
+      font-weight: 500;
+      padding: 0 12px;
+      height: 24px;
+      border-radius: 4px;
+      transition: opacity 0.2s;
+
+      &:hover {
+        opacity: 0.8;
+      }
+
+      &:active {
+        opacity: 0.6;
+      }
     }
 
     a {
       display: block;
       color: var(--text);
       text-decoration: none;
+      transition: opacity 0.2s;
+
+      &:hover {
+        opacity: 0.7;
+      }
     }
 
     #form {
