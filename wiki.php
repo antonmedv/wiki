@@ -25,6 +25,18 @@ $db->exec($schema);
 $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+$page = urldecode(ltrim($path, '/'));
+
+$sanitizedPage = str_replace(' ', '_', $page);
+$sanitizedPage = mb_strtolower($sanitizedPage, 'UTF-8');
+$sanitizedPage = preg_replace('/[^\p{L}\p{N}_-]/u', '-', $sanitizedPage);
+
+if ($page !== $sanitizedPage) {
+  header('Location: /' . $sanitizedPage, true, 301);
+  exit;
+}
+
+$path = '/' . $sanitizedPage;
 $ip = $_SERVER['REMOTE_ADDR'];
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -44,20 +56,20 @@ $history = isset($_GET['history']);
 if ($at) {
   $stmt = $db->prepare('SELECT content FROM pages WHERE path = ? AND datetime = ?');
   $stmt->execute([$path, $at]);
-  $page = $stmt->fetchColumn();
+  $content = $stmt->fetchColumn();
 } else {
   $stmt = $db->prepare('SELECT content FROM pages WHERE path = ? ORDER BY datetime DESC LIMIT 1');
   $stmt->execute([$path]);
-  $page = $stmt->fetchColumn();
+  $content = $stmt->fetchColumn();
 }
-$title = $path;
+$title = $page;
 
-if ($page) {
-  preg_match('/^#[ \t]+(.+)$/m', $page, $matches);
+if ($content) {
+  preg_match('/^#[ \t]+(.+)$/m', $content, $matches);
   if (isset($matches[1])) $title = $matches[1];
 } else {
   http_response_code(404);
-  $page = 'Page not found';
+  $content = 'Page not found';
 }
 
 
@@ -137,7 +149,7 @@ function diff($old, $new)
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
-<title><?= $title . ' - ' . TITLE ?></title>
+<title><?= htmlspecialchars($title) . ' - ' . TITLE ?></title>
 <style>
   * {
     margin: 0;
@@ -345,7 +357,7 @@ function diff($old, $new)
       <button type="submit">Save</button>
     </form>
     <?php if ($at): ?>
-      <a href="<?= $path ?>">Go to latest</a>
+      <a href="<?= htmlspecialchars($path) ?>">Go to latest</a>
       <span>·</span>
       <span>Version at <?= htmlspecialchars($at) ?></span>
     <?php else: ?>
@@ -383,7 +395,7 @@ function diff($old, $new)
   </section>
 <?php else: ?>
   <article <?= empty($at) ? 'contenteditable="plaintext-only"' : '' ?>
-    spellcheck><?= htmlspecialchars($page) ?></article>
+    spellcheck><?= htmlspecialchars($content) ?></article>
   <script>
     const article = document.querySelector('article')
     const form = document.querySelector('#form')
@@ -456,7 +468,8 @@ function diff($old, $new)
               const a = document.createElement('a')
               a.className = 'md-link'
               const title = raw.slice(2, -2)
-              a.href = encodeURI('/' + title)
+              const sanitized = title.toLowerCase().replace(/ /g, '_').replace(/[^\p{L}\p{N}_-]/gu, '-')
+              a.href = encodeURI('/' + sanitized)
               a.textContent = title
               const span = document.createElement('span')
               span.appendChild(document.createTextNode('[['))
