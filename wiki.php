@@ -34,16 +34,101 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   $stmt->execute([$ip, $path, $datetime, $content]);
 }
 
-$stmt = $db->prepare('SELECT content FROM pages WHERE path = ? ORDER BY datetime DESC LIMIT 1');
+$stmt = $db->prepare('SELECT datetime FROM pages WHERE path = ? ORDER BY datetime DESC LIMIT 1');
 $stmt->execute([$path]);
-$page = $stmt->fetchColumn();
-$title = '';
+$latest = $stmt->fetchColumn();
+
+$at = $_GET['at'] ?? null;
+$history = isset($_GET['history']);
+
+if ($at) {
+  $stmt = $db->prepare('SELECT content FROM pages WHERE path = ? AND datetime = ?');
+  $stmt->execute([$path, $at]);
+  $page = $stmt->fetchColumn();
+} else {
+  $stmt = $db->prepare('SELECT content FROM pages WHERE path = ? ORDER BY datetime DESC LIMIT 1');
+  $stmt->execute([$path]);
+  $page = $stmt->fetchColumn();
+}
+$title = $path;
 
 if ($page) {
   preg_match('/^#[ \t]+(.+)$/m', $page, $matches);
   if (isset($matches[1])) $title = $matches[1];
 } else {
   http_response_code(404);
+  $page = 'Page not found';
+}
+
+
+function diff($old, $new)
+{
+  if ($old === $new) return "[no changes]";
+
+  $oldLines = $old === '' ? [] : explode("\n", $old);
+  $newLines = $new === '' ? [] : explode("\n", $new);
+
+  $start = 0;
+  while (isset($oldLines[$start], $newLines[$start]) && $oldLines[$start] === $newLines[$start]) {
+    $start++;
+  }
+
+  $oldEnd = count($oldLines) - 1;
+  $newEnd = count($newLines) - 1;
+  while ($oldEnd >= $start && $newEnd >= $start && $oldLines[$oldEnd] === $newLines[$newEnd]) {
+    $oldEnd--;
+    $newEnd--;
+  }
+
+  $oldDiff = array_slice($oldLines, $start, $oldEnd - $start + 1);
+  $newDiff = array_slice($newLines, $start, $newEnd - $start + 1);
+
+  $n = count($oldDiff);
+  $m = count($newDiff);
+
+  if ($n === 0 && $m === 0) return "[no changes]";
+
+  if ($n === 0) {
+    return implode("\n", array_map(fn($l) => "+ $l", $newDiff));
+  }
+  if ($m === 0) {
+    return implode("\n", array_map(fn($l) => "- $l", $oldDiff));
+  }
+
+  if ($n * $m > 1_000_000) {
+    $res = array_map(fn($l) => "- $l", $oldDiff);
+    foreach ($newDiff as $l) $res[] = "+ $l";
+    return implode("\n", $res);
+  }
+
+  $matrix = array_fill(0, $n + 1, array_fill(0, $m + 1, 0));
+  for ($i = 1; $i <= $n; $i++) {
+    for ($j = 1; $j <= $m; $j++) {
+      if ($oldDiff[$i - 1] === $newDiff[$j - 1]) {
+        $matrix[$i][$j] = $matrix[$i - 1][$j - 1] + 1;
+      } else {
+        $matrix[$i][$j] = max($matrix[$i - 1][$j], $matrix[$i][$j - 1]);
+      }
+    }
+  }
+
+  $i = $n;
+  $j = $m;
+  $res = [];
+  while ($i > 0 || $j > 0) {
+    if ($i > 0 && $j > 0 && $oldDiff[$i - 1] === $newDiff[$j - 1]) {
+      $i--;
+      $j--;
+    } elseif ($j > 0 && ($i == 0 || $matrix[$i][$j - 1] >= $matrix[$i - 1][$j])) {
+      $res[] = "+ " . $newDiff[$j - 1];
+      $j--;
+    } elseif ($i > 0 && ($j == 0 || $matrix[$i][$j - 1] < $matrix[$i - 1][$j])) {
+      $res[] = "- " . $oldDiff[$i - 1];
+      $i--;
+    }
+  }
+
+  return implode("\n", array_reverse($res));
 }
 
 ?>
@@ -52,7 +137,7 @@ if ($page) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
-<title><?= empty($title) ? TITLE : $title . ' - ' . TITLE ?></title>
+<title><?= $title . ' - ' . TITLE ?></title>
 <style>
   * {
     margin: 0;
@@ -92,10 +177,7 @@ if ($page) {
   }
 
   section {
-    background: var(--elevated);
     padding: 8px max(18px, calc(50vw - 400px));
-    position: fixed;
-    width: 100%;
   }
 
   article {
@@ -172,10 +254,17 @@ if ($page) {
     }
   }
 
+  .header {
+    background: var(--elevated);
+    position: fixed;
+    width: 100%;
+  }
+
   nav {
     display: flex;
     height: 24px;
-    justify-content: space-between;
+    font-size: 16px;
+    gap: 12px;
     align-items: center;
 
     button {
@@ -218,407 +307,473 @@ if ($page) {
       display: block !important;
     }
   }
+
+  .history {
+    padding-top: 54px;
+
+    .item {
+      margin-bottom: 18px;
+    }
+
+    .version-header {
+      font-size: 14px;
+      margin-block: 4px 10px;
+      padding: 4px 0;
+      border-bottom: 1px solid #ccc;
+    }
+
+    .version-header a {
+      text-decoration: none;
+    }
+
+    .diff {
+      font-family: monospace;
+      white-space: pre-wrap;
+      font-size: 14px;
+      text-wrap-style: stable;
+      overflow-wrap: anywhere;
+    }
+  }
 </style>
-<section class="noprint">
+<section class="header noprint">
   <nav>
     <a href="/"><?= TITLE ?></a>
+    <div style="margin-left: auto"></div>
     <form id="form" method="post" action="">
       <input type="hidden" name="content" value="">
       <button type="submit">Save</button>
     </form>
+    <?php if ($at): ?>
+      <a href="<?= $path ?>">Go to latest</a>
+      <span>·</span>
+      <span>Version at <?= htmlspecialchars($at) ?></span>
+    <?php else: ?>
+      <?php if ($latest): ?>
+        <a href="?history">Edited at <?= $latest ?></a>
+      <?php endif; ?>
+    <?php endif; ?>
   </nav>
 </section>
-<article contenteditable="plaintext-only" spellcheck><?= htmlspecialchars($page) ?></article>
-<script>
-  const article = document.querySelector('article')
-  const form = document.querySelector('#form')
-  const contentField = document.querySelector('#content')
-  const editor = new Editor(article, parseMarkdown)
-
-  article.addEventListener('input', onEdit)
-  article.addEventListener('click', openLinks)
-  form.addEventListener('submit', onSubmit)
-  addEventListener('DOMContentLoaded', onLoad)
-
-  function onSubmit(event) {
-    event.preventDefault()
-    form.querySelector('input[name="content"]').value = article.textContent
-    form.submit()
-  }
-
-  function onEdit() {
-    form.classList.add('visible')
-  }
-
-  function onLoad() {
-    parseMarkdown(article)
-  }
-
-  function openLinks(event) {
-    if (event.target.tagName === 'A') window.open(event.target.getAttribute('href'), '_blank')
-  }
-
-  function parseMarkdown(element) {
-    const input = element.textContent
-    const frag = document.createDocumentFragment()
-
-    const matchers = [
-      {name: 'md-codeblock', re: /```[^\n]*\n[\s\S]*?\n```/y},
-      {name: 'md-codeblock', re: /~~~[^\n]*\n[\s\S]*?\n~~~/y},
-      {name: 'md-h1', re: /^#[ \t]+[^\n]*$/my},
-      {name: 'md-h2', re: /^##[ \t]+[^\n]*$/my},
-      {name: 'md-h3', re: /^###[ \t]+[^\n]*$/my},
-      {name: 'md-h4', re: /^####[ \t]+[^\n]*$/my},
-      {name: 'md-h5', re: /^#####[ \t]+[^\n]*$/my},
-      {name: 'md-h6', re: /^######[ \t]+[^\n]*$/my},
-      {name: 'md-code', re: /`[^`\n]*`/y},
-      {name: 'md-bold', re: /\*\*[^*\n]+?\*\*/y},
-      {name: 'md-bold', re: /__[^_\n]+?__/y},
-      {name: 'md-strike', re: /~~[^~\n]+?~~/y},
-      {name: 'md-italic', re: /\*[^*\n]+?\*/y},
-      {name: 'md-italic', re: /_[^_\n]+?_/y},
-      {name: 'md-url', re: /https?:\/\/[^\s<>()\[\]{}"'`]+/y},
-    ]
-
-    const specials = ['`', '~', '*', '#', '_', 'h']
-
-    let i = 0
-    while (i < input.length) {
-      let matched = false
-      for (const m of matchers) {
-        m.re.lastIndex = i
-        const res = m.re.exec(input)
-        if (res && res.index === i) {
-          const raw = res[0]
-          if (m.name === 'md-url') {
-            const a = document.createElement('a')
-            a.className = 'md-url'
-            a.href = raw
-            a.textContent = raw
-            a.target = '_blank'
-            a.rel = 'noopener noreferrer'
-            frag.appendChild(a)
-          } else {
-            const span = document.createElement('span')
-            span.className = m.name
-            span.textContent = raw
-            frag.appendChild(span)
+<?php if ($history): ?>
+  <section class="history">
+    <?php
+    $stmt = $db->prepare('SELECT datetime, content FROM pages WHERE path = ? ORDER BY datetime DESC');
+    $stmt->execute([$path]);
+    $versions = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    foreach ($versions as $i => $v):
+      $prevContent = $versions[$i + 1]['content'] ?? '';
+      $d = diff($prevContent, $v['content']);
+      $lines = explode("\n", $d);
+      ?>
+      <div class="item">
+        <div class="version-header">
+          <a href="?at=<?= urlencode($v['datetime']) ?>"><?= htmlspecialchars($v['datetime']) ?></a>
+        </div>
+        <div class="diff"><?php
+          foreach ($lines as $line) {
+            $class = '';
+            if (str_starts_with($line, '+ ')) $class = ' style="color: #28a745;"';
+            elseif (str_starts_with($line, '- ')) $class = ' style="color: #d73a49;"';
+            echo "<div$class>" . htmlspecialchars($line) . "</div>";
           }
-          i += raw.length
-          matched = true
-          break
+          ?></div>
+      </div>
+    <?php endforeach; ?>
+  </section>
+<?php else: ?>
+  <article <?= empty($at) ? 'contenteditable="plaintext-only"' : '' ?>
+    spellcheck><?= htmlspecialchars($page) ?></article>
+  <script>
+    const article = document.querySelector('article')
+    const form = document.querySelector('#form')
+    const contentField = document.querySelector('#content')
+    const editor = new Editor(article, parseMarkdown)
+
+    article.addEventListener('input', onEdit)
+    article.addEventListener('click', openLinks)
+    form.addEventListener('submit', onSubmit)
+    addEventListener('DOMContentLoaded', onLoad)
+
+    function onSubmit(event) {
+      event.preventDefault()
+      form.querySelector('input[name="content"]').value = article.textContent
+      form.submit()
+    }
+
+    function onEdit() {
+      form.classList.add('visible')
+    }
+
+    function onLoad() {
+      parseMarkdown(article)
+    }
+
+    function openLinks(event) {
+      if (event.target.tagName === 'A') window.open(event.target.getAttribute('href'), '_self')
+    }
+
+    function parseMarkdown(element) {
+      const input = element.textContent
+      const frag = document.createDocumentFragment()
+
+      const matchers = [
+        {name: 'md-codeblock', re: /```[^\n]*\n[\s\S]*?\n```/y},
+        {name: 'md-codeblock', re: /~~~[^\n]*\n[\s\S]*?\n~~~/y},
+        {name: 'md-h1', re: /^#[ \t]+[^\n]*$/my},
+        {name: 'md-h2', re: /^##[ \t]+[^\n]*$/my},
+        {name: 'md-h3', re: /^###[ \t]+[^\n]*$/my},
+        {name: 'md-h4', re: /^####[ \t]+[^\n]*$/my},
+        {name: 'md-h5', re: /^#####[ \t]+[^\n]*$/my},
+        {name: 'md-h6', re: /^######[ \t]+[^\n]*$/my},
+        {name: 'md-code', re: /`[^`\n]*`/y},
+        {name: 'md-bold', re: /\*\*[^*\n]+?\*\*/y},
+        {name: 'md-bold', re: /__[^_\n]+?__/y},
+        {name: 'md-strike', re: /~~[^~\n]+?~~/y},
+        {name: 'md-italic', re: /\*[^*\n]+?\*/y},
+        {name: 'md-italic', re: /_[^_\n]+?_/y},
+        {name: 'md-url', re: /https?:\/\/[^\s<>()\[\]{}"'`]+/y},
+      ]
+
+      const specials = ['`', '~', '*', '#', '_', 'h']
+
+      let i = 0
+      while (i < input.length) {
+        let matched = false
+        for (const m of matchers) {
+          m.re.lastIndex = i
+          const res = m.re.exec(input)
+          if (res && res.index === i) {
+            const raw = res[0]
+            if (m.name === 'md-url') {
+              const a = document.createElement('a')
+              a.className = 'md-url'
+              a.href = raw
+              a.textContent = raw
+              a.target = '_blank'
+              a.rel = 'noopener noreferrer'
+              frag.appendChild(a)
+            } else {
+              const span = document.createElement('span')
+              span.className = m.name
+              span.textContent = raw
+              frag.appendChild(span)
+            }
+            i += raw.length
+            matched = true
+            break
+          }
         }
+
+        if (matched) continue
+
+        let next = input.length
+        for (const ch of specials) {
+          const idx = input.indexOf(ch, i)
+          if (idx !== -1 && idx < next) next = idx
+        }
+
+        if (next === i) {
+          frag.appendChild(document.createTextNode(input[i]))
+          i++
+          continue
+        }
+
+        frag.appendChild(document.createTextNode(input.slice(i, next)))
+        i = next
       }
 
-      if (matched) continue
-
-      let next = input.length
-      for (const ch of specials) {
-        const idx = input.indexOf(ch, i)
-        if (idx !== -1 && idx < next) next = idx
-      }
-
-      if (next === i) {
-        frag.appendChild(document.createTextNode(input[i]))
-        i++
-        continue
-      }
-
-      frag.appendChild(document.createTextNode(input.slice(i, next)))
-      i = next
+      article.textContent = ''
+      article.appendChild(frag)
+      article.normalize()
     }
 
-    article.textContent = ''
-    article.appendChild(frag)
-    article.normalize()
-  }
+    function Editor(element, highlight) {
+      const listeners = []
+      const history = []
+      let at = -1, prev
 
-  function Editor(element, highlight) {
-    const listeners = []
-    const history = []
-    let at = -1, prev
+      const debounceHighlight = debounce(30, () => {
+        const pos = save()
+        highlight(element)
+        restore(pos)
+      })
 
-    const debounceHighlight = debounce(30, () => {
-      const pos = save()
-      highlight(element)
-      restore(pos)
-    })
-
-    const shouldRecord = (event) => {
-      return !isUndo(event) && !isRedo(event)
-        && event.key !== 'Meta'
-        && event.key !== 'Control'
-        && event.key !== 'Alt'
-        && !event.key.startsWith('Arrow')
-    }
-
-    let recording = false
-    const debounceRecordHistory = debounce(300, (event) => {
-      if (shouldRecord(event)) {
-        recordHistory()
-        recording = false
+      const shouldRecord = (event) => {
+        return !isUndo(event) && !isRedo(event)
+          && event.key !== 'Meta'
+          && event.key !== 'Control'
+          && event.key !== 'Alt'
+          && !event.key.startsWith('Arrow')
       }
-    })
 
-    const on = (type, fn) => {
-      listeners.push([type, fn])
-      element.addEventListener(type, fn)
-    }
-    on('keydown', event => {
-      if (event.defaultPrevented) return
-      prev = toString()
-      if (isUndo(event)) doUndo(event)
-      if (isRedo(event)) doRedo(event)
-      if (shouldRecord(event) && !recording) {
-        recordHistory()
-        recording = true
+      let recording = false
+      const debounceRecordHistory = debounce(300, (event) => {
+        if (shouldRecord(event)) {
+          recordHistory()
+          recording = false
+        }
+      })
+
+      const on = (type, fn) => {
+        listeners.push([type, fn])
+        element.addEventListener(type, fn)
       }
-    })
-    on('keyup', event => {
-      if (event.defaultPrevented) return
-      if (event.isComposing) return
-      if (prev !== toString()) debounceHighlight()
-      debounceRecordHistory(event)
-    })
-    on('paste', () => setTimeout(recordHistory, 10))
-    on('cut', () => setTimeout(recordHistory, 10))
-    on('beforeinput', event => {
-      if (event.inputType === 'historyUndo') doUndo(event)
-      if (event.inputType === 'historyRedo') doRedo(event)
-    })
+      on('keydown', event => {
+        if (event.defaultPrevented) return
+        prev = toString()
+        if (isUndo(event)) doUndo(event)
+        if (isRedo(event)) doRedo(event)
+        if (shouldRecord(event) && !recording) {
+          recordHistory()
+          recording = true
+        }
+      })
+      on('keyup', event => {
+        if (event.defaultPrevented) return
+        if (event.isComposing) return
+        if (prev !== toString()) debounceHighlight()
+        debounceRecordHistory(event)
+      })
+      on('paste', () => setTimeout(recordHistory, 10))
+      on('cut', () => setTimeout(recordHistory, 10))
+      on('beforeinput', event => {
+        if (event.inputType === 'historyUndo') doUndo(event)
+        if (event.inputType === 'historyRedo') doRedo(event)
+      })
 
-    function save() {
-      const s = getSelection()
-      const pos = {start: 0, end: 0, dir: undefined}
-      let {anchorNode, anchorOffset, focusNode, focusOffset} = s
-      if (!anchorNode || !focusNode) throw 'error1'
-      if (anchorNode === element && focusNode === element) {
-        pos.start = (anchorOffset > 0 && element.textContent) ? element.textContent.length : 0
-        pos.end = (focusOffset > 0 && element.textContent) ? element.textContent.length : 0
-        pos.dir = (focusOffset >= anchorOffset) ? '->' : '<-'
+      function save() {
+        const s = getSelection()
+        const pos = {start: 0, end: 0, dir: undefined}
+        let {anchorNode, anchorOffset, focusNode, focusOffset} = s
+        if (!anchorNode || !focusNode) throw 'error1'
+        if (anchorNode === element && focusNode === element) {
+          pos.start = (anchorOffset > 0 && element.textContent) ? element.textContent.length : 0
+          pos.end = (focusOffset > 0 && element.textContent) ? element.textContent.length : 0
+          pos.dir = (focusOffset >= anchorOffset) ? '->' : '<-'
+          return pos
+        }
+        if (anchorNode.nodeType === Node.ELEMENT_NODE) {
+          const node = document.createTextNode('')
+          anchorNode.insertBefore(node, anchorNode.childNodes[anchorOffset])
+          anchorNode = node
+          anchorOffset = 0
+        }
+        if (focusNode.nodeType === Node.ELEMENT_NODE) {
+          const node = document.createTextNode('')
+          focusNode.insertBefore(node, focusNode.childNodes[focusOffset])
+          focusNode = node
+          focusOffset = 0
+        }
+        visit(element, el => {
+          if (el === anchorNode && el === focusNode) {
+            pos.start += anchorOffset
+            pos.end += focusOffset
+            pos.dir = anchorOffset <= focusOffset ? '->' : '<-'
+            return 'stop'
+          }
+          if (el === anchorNode) {
+            pos.start += anchorOffset
+            if (!pos.dir) {
+              pos.dir = '->'
+            } else {
+              return 'stop'
+            }
+          } else if (el === focusNode) {
+            pos.end += focusOffset
+            if (!pos.dir) {
+              pos.dir = '<-'
+            } else {
+              return 'stop'
+            }
+          }
+          if (el.nodeType === Node.TEXT_NODE) {
+            if (pos.dir !== '->') pos.start += el.nodeValue.length
+            if (pos.dir !== '<-') pos.end += el.nodeValue.length
+          }
+        })
+
+        element.normalize()
         return pos
       }
-      if (anchorNode.nodeType === Node.ELEMENT_NODE) {
-        const node = document.createTextNode('')
-        anchorNode.insertBefore(node, anchorNode.childNodes[anchorOffset])
-        anchorNode = node
-        anchorOffset = 0
-      }
-      if (focusNode.nodeType === Node.ELEMENT_NODE) {
-        const node = document.createTextNode('')
-        focusNode.insertBefore(node, focusNode.childNodes[focusOffset])
-        focusNode = node
-        focusOffset = 0
-      }
-      visit(element, el => {
-        if (el === anchorNode && el === focusNode) {
-          pos.start += anchorOffset
-          pos.end += focusOffset
-          pos.dir = anchorOffset <= focusOffset ? '->' : '<-'
-          return 'stop'
+
+      function restore(pos) {
+        const s = getSelection()
+        let startNode, startOffset = 0
+        let endNode, endOffset = 0
+
+        if (!pos.dir) pos.dir = '->'
+        if (pos.start < 0) pos.start = 0
+        if (pos.end < 0) pos.end = 0
+
+        if (pos.dir === '<-') {
+          const {start, end} = pos
+          pos.start = end
+          pos.end = start
         }
-        if (el === anchorNode) {
-          pos.start += anchorOffset
-          if (!pos.dir) {
-            pos.dir = '->'
-          } else {
-            return 'stop'
+
+        let current = 0
+
+        visit(element, el => {
+          if (el.nodeType !== Node.TEXT_NODE) return
+
+          const len = (el.nodeValue || '').length
+          if (current + len > pos.start) {
+            if (!startNode) {
+              startNode = el
+              startOffset = pos.start - current
+            }
+            if (current + len > pos.end) {
+              endNode = el
+              endOffset = pos.end - current
+              return 'stop'
+            }
           }
-        } else if (el === focusNode) {
-          pos.end += focusOffset
-          if (!pos.dir) {
-            pos.dir = '<-'
-          } else {
-            return 'stop'
-          }
+          current += len
+        })
+
+        if (!startNode) {
+          startNode = element
+          startOffset = element.childNodes.length
         }
-        if (el.nodeType === Node.TEXT_NODE) {
-          if (pos.dir !== '->') pos.start += el.nodeValue.length
-          if (pos.dir !== '<-') pos.end += el.nodeValue.length
+        if (!endNode) {
+          endNode = element
+          endOffset = element.childNodes.length
         }
-      })
 
-      element.normalize()
-      return pos
-    }
+        if (pos.dir === '<-') {
+          [startNode, startOffset, endNode, endOffset] = [endNode, endOffset, startNode, startOffset]
+        }
 
-    function restore(pos) {
-      const s = getSelection()
-      let startNode, startOffset = 0
-      let endNode, endOffset = 0
-
-      if (!pos.dir) pos.dir = '->'
-      if (pos.start < 0) pos.start = 0
-      if (pos.end < 0) pos.end = 0
-
-      if (pos.dir === '<-') {
-        const {start, end} = pos
-        pos.start = end
-        pos.end = start
-      }
-
-      let current = 0
-
-      visit(element, el => {
-        if (el.nodeType !== Node.TEXT_NODE) return
-
-        const len = (el.nodeValue || '').length
-        if (current + len > pos.start) {
-          if (!startNode) {
-            startNode = el
-            startOffset = pos.start - current
+        {
+          const startEl = uneditable(startNode)
+          if (startEl) {
+            const node = document.createTextNode('')
+            startEl.parentNode?.insertBefore(node, startEl)
+            startNode = node
+            startOffset = 0
           }
-          if (current + len > pos.end) {
-            endNode = el
-            endOffset = pos.end - current
-            return 'stop'
+          const endEl = uneditable(endNode)
+          if (endEl) {
+            const node = document.createTextNode('')
+            endEl.parentNode?.insertBefore(node, endEl)
+            endNode = node
+            endOffset = 0
           }
         }
-        current += len
-      })
 
-      if (!startNode) {
-        startNode = element
-        startOffset = element.childNodes.length
-      }
-      if (!endNode) {
-        endNode = element
-        endOffset = element.childNodes.length
+        s.setBaseAndExtent(startNode, startOffset, endNode, endOffset)
+        element.normalize()
       }
 
-      if (pos.dir === '<-') {
-        [startNode, startOffset, endNode, endOffset] = [endNode, endOffset, startNode, startOffset]
-      }
-
-      {
-        const startEl = uneditable(startNode)
-        if (startEl) {
-          const node = document.createTextNode('')
-          startEl.parentNode?.insertBefore(node, startEl)
-          startNode = node
-          startOffset = 0
-        }
-        const endEl = uneditable(endNode)
-        if (endEl) {
-          const node = document.createTextNode('')
-          endEl.parentNode?.insertBefore(node, endEl)
-          endNode = node
-          endOffset = 0
+      function debounce(ms, fn) {
+        let timer
+        return (...args) => {
+          clearTimeout(timer)
+          timer = setTimeout(() => fn(...args), ms)
         }
       }
 
-      s.setBaseAndExtent(startNode, startOffset, endNode, endOffset)
-      element.normalize()
-    }
-
-    function debounce(ms, fn) {
-      let timer
-      return (...args) => {
-        clearTimeout(timer)
-        timer = setTimeout(() => fn(...args), ms)
-      }
-    }
-
-    function uneditable(node) {
-      while (node && node !== element) {
-        if (node.nodeType === Node.ELEMENT_NODE) {
-          if (node.getAttribute('contenteditable') === 'false') {
-            return node
+      function uneditable(node) {
+        while (node && node !== element) {
+          if (node.nodeType === Node.ELEMENT_NODE) {
+            if (node.getAttribute('contenteditable') === 'false') {
+              return node
+            }
           }
+          node = node.parentNode
         }
-        node = node.parentNode
+      }
+
+      function doUndo(event) {
+        preventDefault(event)
+        at--
+        const record = history[at]
+        if (record) {
+          element.innerHTML = record.html
+          restore(record.pos)
+        }
+        if (at < 0) at = 0
+      }
+
+      function doRedo(event) {
+        preventDefault(event)
+        at++
+        const record = history[at]
+        if (record) {
+          element.innerHTML = record.html
+          restore(record.pos)
+        }
+        if (at >= history.length) at--
+      }
+
+      function recordHistory() {
+        const html = element.innerHTML
+        const pos = save()
+        const lastRecord = history[at]
+        if (
+          lastRecord
+          && lastRecord.html === html
+          && lastRecord.pos.start === pos.start
+          && lastRecord.pos.end === pos.end
+        ) return
+        at++
+        history[at] = {html, pos}
+        history.splice(at + 1)
+        const maxHistory = 10_000
+        if (at > maxHistory) {
+          at = maxHistory
+          history.splice(0, 1)
+        }
+      }
+
+      function visit(editor, visitor) {
+        const queue = []
+        if (editor.firstChild) queue.push(editor.firstChild)
+        let el = queue.pop()
+        while (el) {
+          if (visitor(el) === 'stop') break
+          if (el.nextSibling) queue.push(el.nextSibling)
+          if (el.firstChild) queue.push(el.firstChild)
+          el = queue.pop()
+        }
+      }
+
+      function isCtrl(event) {
+        return event.metaKey || event.ctrlKey
+      }
+
+      function isUndo(event) {
+        return isCtrl(event) && !event.shiftKey && event.code === 'KeyZ'
+      }
+
+      function isRedo(event) {
+        return isCtrl(event) && event.shiftKey && event.code === 'KeyZ'
+      }
+
+      function toString() {
+        return element.textContent || ''
+      }
+
+      function preventDefault(event) {
+        event.preventDefault()
+      }
+
+      function getSelection() {
+        return element.getRootNode().getSelection()
+      }
+
+      return {
+        set(content) {
+          element.textContent = content
+          highlight(element)
+        },
+        destroy() {
+          for (const [type, fn] of listeners) editor.removeEventListener(type, fn)
+        },
       }
     }
-
-    function doUndo(event) {
-      preventDefault(event)
-      at--
-      const record = history[at]
-      if (record) {
-        element.innerHTML = record.html
-        restore(record.pos)
-      }
-      if (at < 0) at = 0
-    }
-
-    function doRedo(event) {
-      preventDefault(event)
-      at++
-      const record = history[at]
-      if (record) {
-        element.innerHTML = record.html
-        restore(record.pos)
-      }
-      if (at >= history.length) at--
-    }
-
-    function recordHistory() {
-      const html = element.innerHTML
-      const pos = save()
-      const lastRecord = history[at]
-      if (
-        lastRecord
-        && lastRecord.html === html
-        && lastRecord.pos.start === pos.start
-        && lastRecord.pos.end === pos.end
-      ) return
-      at++
-      history[at] = {html, pos}
-      history.splice(at + 1)
-      const maxHistory = 10_000
-      if (at > maxHistory) {
-        at = maxHistory
-        history.splice(0, 1)
-      }
-    }
-
-    function visit(editor, visitor) {
-      const queue = []
-      if (editor.firstChild) queue.push(editor.firstChild)
-      let el = queue.pop()
-      while (el) {
-        if (visitor(el) === 'stop') break
-        if (el.nextSibling) queue.push(el.nextSibling)
-        if (el.firstChild) queue.push(el.firstChild)
-        el = queue.pop()
-      }
-    }
-
-    function isCtrl(event) {
-      return event.metaKey || event.ctrlKey
-    }
-
-    function isUndo(event) {
-      return isCtrl(event) && !event.shiftKey && event.code === 'KeyZ'
-    }
-
-    function isRedo(event) {
-      return isCtrl(event) && event.shiftKey && event.code === 'KeyZ'
-    }
-
-    function toString() {
-      return element.textContent || ''
-    }
-
-    function preventDefault(event) {
-      event.preventDefault()
-    }
-
-    function getSelection() {
-      return element.getRootNode().getSelection()
-    }
-
-    return {
-      set(content) {
-        element.textContent = content
-        highlight(element)
-      },
-      destroy() {
-        for (const [type, fn] of listeners) editor.removeEventListener(type, fn)
-      },
-    }
-  }
-</script>
+  </script>
+<?php endif; ?>
 <svg style="display: none" aria-hidden="true" focusable="false">
   <symbol id="icon-github" viewBox="0 0 24 24" fill="none" stroke="currentColor"
           stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round">
