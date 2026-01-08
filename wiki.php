@@ -244,7 +244,8 @@ function diff($old, $new)
     font-style: italic;
   }
 
-  .md-url {
+  .md-url,
+  .md-link {
     cursor: pointer;
   }
 
@@ -431,10 +432,11 @@ function diff($old, $new)
         {name: 'md-strike', re: /~~[^~\n]+?~~/y},
         {name: 'md-italic', re: /\*[^*\n]+?\*/y},
         {name: 'md-italic', re: /_[^_\n]+?_/y},
+        {name: 'md-link', re: /\[\[[^\]\n]+]]/y},
         {name: 'md-url', re: /https?:\/\/[^\s<>()\[\]{}"'`]+/y},
       ]
 
-      const specials = ['`', '~', '*', '#', '_', 'h']
+      const specials = ['`', '~', '*', '#', '_', 'h', '[']
 
       let i = 0
       while (i < input.length) {
@@ -449,9 +451,18 @@ function diff($old, $new)
               a.className = 'md-url'
               a.href = raw
               a.textContent = raw
-              a.target = '_blank'
-              a.rel = 'noopener noreferrer'
               frag.appendChild(a)
+            } else if (m.name === 'md-link') {
+              const a = document.createElement('a')
+              a.className = 'md-link'
+              const title = raw.slice(2, -2)
+              a.href = encodeURI('/' + title)
+              a.textContent = title
+              const span = document.createElement('span')
+              span.appendChild(document.createTextNode('[['))
+              span.appendChild(a)
+              span.appendChild(document.createTextNode(']]'))
+              frag.appendChild(span)
             } else {
               const span = document.createElement('span')
               span.className = m.name
